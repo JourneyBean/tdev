@@ -62,6 +62,13 @@ func apiCapability(args []string) string {
 		}
 		return "transfer-v1"
 	case "binary":
+		if len(args) > 1 && (args[1] == "install" || args[1] == "rollback" || args[1] == "post-install") {
+			for _, arg := range args[2:] {
+				if arg == "--no-daemon" {
+					return "binary-no-daemon-v1"
+				}
+			}
+		}
 		if len(args) > 1 && args[1] == "post-install" {
 			return "post-install-v1"
 		}

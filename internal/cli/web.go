@@ -58,7 +58,7 @@ func effectiveHTTP(services []config.HTTPService, suffix string) ([]config.HTTPS
 
 func (a *app) webCommands() {
 	g := group(a.root, "web", "Configure and manage Web routes")
-	g.AddCommand(&cobra.Command{
+	setup := &cobra.Command{
 		Use:   "setup [project]",
 		Short: "Configure Web proxy settings or project routes interactively",
 		Args:  cobra.MaximumNArgs(1),
@@ -68,7 +68,9 @@ func (a *app) webCommands() {
 			}
 			return a.runWebSetup(c.Context(), args)
 		},
-	})
+	}
+	g.AddCommand(setup)
+	noDaemonFlag(setup)
 	a.serviceListCommand(g, "web")
 	a.command(g, "status", "List background HTTP routes", cobra.NoArgs, func(ctx context.Context, _ *cobra.Command, _ []string) (any, error) {
 		client, err := daemon.New(a.store.Root)

@@ -302,6 +302,7 @@ func (a *app) overrideCommand() {
 		}
 		return map[string]any{"remote_project": remote, "project": effective, "overrides": t.Server.Projects[remote.Name]}, nil
 	})
+	noDaemonFlag(c)
 	c.Flags().String("mount-path", "", "default local mount directory")
 	c.Flags().String("forward", "", "stable remote forward ID (shown by tdev show or tdev override)")
 	c.Flags().Int("local-port", 0, "override the local listening port")

@@ -6,7 +6,7 @@
 
 ## 开发构建版本
 
-当前基础版本为 0.10.0，源码默认值与 Makefile 同步，变更见 [v0.10.0 发布说明](releases/v0.10.0.md)。
+当前基础版本为 0.11.0，源码默认值与 Makefile 同步，变更见 [v0.11.0 发布说明](releases/v0.11.0.md)。
 
 Makefile 保留 VERSION 作为发布基础版本，普通 build/cross 在 make 启动时计算一次 BUILD_VERSION，
 通过现有 ldflags 注入 CLI。开发版本使用 `<基础版本>-git.<12 位提交哈希>[.dirty]`，
@@ -30,6 +30,21 @@ tmux 停止最后一个会话后，旧版服务退出期间可能成功返回空
 本地 daemon 通过私有 Unix socket 管理控制连接、后台转发及 SSHFS 启动。API、completion、交互终端、项目 TCP 转发、Web 隧道和 SCP 共享控制 master。具名临时 TCP 转发与 SSHFS 使用独立传输。daemon 生命周期锁、逐目标获取锁及独立代次 socket 协调多进程和重连。首次交互认证在调用终端完成，后台使用 BatchMode。
 
 默认 open 的附属资源随 shell 退出释放；多个窗口共享使用权，最后一个退出才清理临时资源。显式服务模式 `open --only forward/sshfs` 后台保留。存续请求断开会回收异常退出客户端的使用权；挂载沿用身份核对与安全卸载。daemon restart 恢复后台转发和活跃 open 的使用权；stop 保持停止，start 恢复。Web 代理与隧道独立后台保留，按 HTTP 策略重连。行为、隐私边界及运维细节见 [本地 daemon 与 SSH 连接管理](ssh-connection-reuse.md)。
+
+`open --no-daemon` 和 `forward --no-daemon` 使用进程持有的独立 SSH master 与监听器。
+项目 Web 使用该进程持有的回环 HTTP/HTTPS 代理；独立 SSHFS 沿用挂载登记和显式卸载。
+用户命令的 `--no-daemon` 统一在参数解析后切换传输方式。项目解析、补全和远端
+API 使用直接 OpenSSH；SFTP 和 SSHFS 复用各自的独立传输。列表在独立模式下跳过
+控制 socket，专用映射视图直接读取项目定义。常规列表保留项目和会话查询。
+
+独立安装、升级、回滚和 post-install 将模式传给执行钩子的目标程序。远端
+API 以 `binary-no-daemon-v1` 门禁识别支持版本。目标程序报告 skipped 的
+daemon-refresh，并继续执行其余钩子。未识别选项的目标程序沿用安装后的
+部分成功处理，保留二进制更新结果。
+
+`daemon refresh` 通过当前控制 socket 发起重试，按单条失败的 TCP 映射和 Web 路由
+重建工作任务。映射保留原使用权与恢复登记，Web 保留监听器、主机名和证书。
+刷新返回已发起的重试数，任务继续按各自的重连策略运行。
 
 `upgrade` 及其回滚在确认和替换前向 stderr 提示映射可能短暂中断，并给出自动重连与重新 open 的恢复方式；`--json` 的 stdout 保留单个协议响应，`-y` 保留升级提示。本地原位替换成功后使用目标二进制刷新当前配置根的运行中 daemon，后台转发从登记恢复，活跃 open 重新持有使用权并附着原会话。刷新在生命周期锁内检查运行状态，与 stop 串行化；已停止的 daemon、相同内容的重复升级、签名失败和取消操作保留原运行状态。更新其他目标路径时，由该安装实例自行管理 daemon。二进制已提交而 daemon 刷新失败时返回 PARTIAL_SUCCESS，保留安装收据并提示手动 restart。
 
@@ -341,6 +356,8 @@ session 的 `@tdev_config_owner` 保存规范化配置根的摘要；项目按�
 
 `tdev` skill 源码位于 `internal/aiskill/tdev/SKILL.md`，通过 `go:embed` 随二进制进入签名与摘要覆盖范围。skill 指导 agent 使用已安装版本的 CLI 帮助、显式目标和 JSON 协议，区分客户端路由与目标机器 API，处理 revision 与部分成功结果。更新 skill 通过正常版本构建发布完成。
 
+Skill 保留自动发现。触发描述限于用户要求使用 tdev CLI，或要求操作、排查明确由 tdev 管理的资源。通用 SSH、tmux、远程开发和 tdev 源码开发任务跳过该 skill。
+
 `ai-skills` hook 追加在 tmux-runtime 和 daemon-refresh 之后，由已安装目标程序执行，沿用安装、相同内容重装、升级与回滚的锁和部分成功语义。每个 agent 目录采用独立内核锁串行同步，并通过临时文件和原子 rename 提交；内容末尾的摘要覆盖指引正文，用于识别人工编辑，摘要标记本身不承担发布来源认证。相同内容保留原 inode。skill 目录和入口符号链接视为冲突；用户配置的父目录可使用符号链接。
 
 默认检测 Codex 当前用户目录、Claude Code 和 Pi 原生目录，以 PATH 上的 agent 命令或已有配置根作为候选依据。检测阶段只读，`skill list` 和目标机器的 `api binary skills list` 返回候选。交互安装逐项显示 agent 与路径、默认拒绝；`-y` 不代替 skill 确认。无终端和 JSON 的默认 auto 模式跳过写入，显式 `--skills detected` 或 agent 名单表示授权，none 模式全部跳过。每次操作独立确认，更新现有 skill 同样适用。
@@ -491,3 +508,11 @@ HTTP 和 HTTPS 默认使用 24880 和 24881。显式客户端配置优先。HTTP
 
 删除操作先展示所选路由，再要求显式确认。确认后用同一 revision 保护写回项目，
 只从项目定义中移除所选项。活动路由沿用 Web 启停命令的生命周期。
+
+### SSH 隧道流量计量
+
+Web 代理按路由累计上游连接实际读写字节。daemon 管理的 TCP 映射通过私有
+Unix socket 连接计数中继与系统 OpenSSH。`-L` 由本机中继监听映射地址，
+`-R` 由 OpenSSH 监听远端端口，并由中继连接本机目标。两端分别转发半关闭。
+每条映射独立计数，普通重连沿用计数器，客户端按注册 ID 匹配两次快照。
+本机 daemon 只在内存中保存字节计数；采样使用私有控制接口，无需查询 SSH channel。

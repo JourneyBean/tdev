@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 	"tdev/internal/config"
+	"tdev/internal/daemon"
 	"tdev/internal/testssh"
 	"tdev/internal/tmux"
 )
@@ -59,6 +60,57 @@ func TestProjectOperationsDoNotQuerySessionStatus(t *testing.T) {
 	// Prove this remote still returns the old status error; the failed refresh
 	// provides no cached project name that could bypass live resolution.
 	executeBinary(t, binary, root, s.Config, "", 9, "ls", "--server", "dev")
+	t.Run("no-daemon", func(t *testing.T) {
+		clientRoot := t.TempDir()
+		client, err := daemon.New(clientRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(client.Dir); err != nil {
+			t.Fatal(err)
+		}
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "setup", "--no-daemon", "--name", "dev", "--ssh-alias", s.Alias, "--remote-binary", wrapper, "--remote-config-dir", remoteRoot)
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "create", "--no-daemon", "dev/direct", "--directory", directory)
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "show", "--no-daemon", "direct")
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "override", "--no-daemon", "direct")
+		p, err := store.Get("direct")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, _ := config.ParseForward("L", "18080:localhost:8080")
+		p.Forwards = []config.Forward{f}
+		p.HTTP = []config.HTTPService{{Name: "web", Hostname: "direct.localhost", TargetHost: "localhost", TargetPort: 8080}}
+		draft, _ := json.Marshal(p)
+		executeBinary(t, binary, clientRoot, s.Config, string(draft), 0, "edit", "--no-daemon", "direct", "--stdin", "--expected-revision", fmt.Sprint(p.Revision))
+		for _, view := range []string{"project", "forward", "web"} {
+			result := executeBinary(t, binary, clientRoot, s.Config, "", 0, view, "ls", "--no-daemon", "--server", "dev")
+			data, _ := json.Marshal(result.Data)
+			var entries projectListing
+			if err := json.Unmarshal(data, &entries); err != nil {
+				t.Fatal(err)
+			}
+			entry := entries["dev"]
+			if entry.DaemonStatus != "skipped" {
+				t.Fatalf("%s listing omitted daemon status: %s", view, data)
+			}
+			found := false
+			for _, item := range entry.Items {
+				found = found || (item["name"] == "direct" || item["project"] == "direct") && item["status"] == "configured"
+			}
+			if !found {
+				t.Fatalf("%s listing omitted configured item: %s", view, data)
+			}
+		}
+		destination := filepath.Join(t.TempDir(), "transfer")
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "pull", "--no-daemon", "direct", "dist/tdev-darwin-arm64", destination)
+		executeBinary(t, binary, clientRoot, s.Config, "", 0, "push", "--no-daemon", "direct", destination, "direct-upload")
+		if actual, err := os.ReadFile(filepath.Join(directory, "direct-upload")); err != nil || string(actual) != string(payload) {
+			t.Fatalf("independent transfer: %q %v", actual, err)
+		}
+		if _, err := os.Stat(client.Dir); !os.IsNotExist(err) {
+			t.Fatalf("independent commands touched the daemon runtime: %v", err)
+		}
+	})
 	for _, project := range []string{"demo", "dev/demo"} {
 		t.Run(project, func(t *testing.T) {
 			destination := filepath.Join(t.TempDir(), "tdev")

@@ -60,6 +60,9 @@ func (entry serverListing) webState(project, service, hostname string) (string, 
 			return runningStatus(live.State), live.Error
 		}
 	}
+	if entry.DaemonStatus == "skipped" {
+		return "configured", ""
+	}
 	return "stopped", ""
 }
 
@@ -187,7 +190,7 @@ func (entry serverListing) rows(server string) ([]listingRow, [6]string) {
 			}
 			hs = append(hs, webMapping(h.WithDomainSuffix(entry.webDomainSuffix), entry.WebPort, live, p.Project.Name))
 		}
-		if entry.ActiveOnly {
+		if entry.ActiveOnly && entry.DaemonStatus == "" {
 			fs = []string{}
 			seen := map[string]bool{}
 			for _, f := range entry.Forwards {
@@ -301,10 +304,13 @@ func (listing projectListing) printResources(out io.Writer) error {
 	data := [][]string{}
 	notes := []string{}
 	warnings := false
+	refresh := false
+	skippedDaemon := false
 	wide := false
 	header := [6]string{"SERVER", "NAME", "TYPE", "STATUS", "FORWARD", "WEB"}
 	for _, server := range listingNames(listing) {
 		entry := listing[server]
+		skippedDaemon = skippedDaemon || entry.DaemonStatus == "skipped"
 		wide = wide || entry.Wide
 		rows, h := entry.rows(server)
 		header = h
@@ -351,6 +357,12 @@ func (listing projectListing) printResources(out io.Writer) error {
 			if f.Error != "" {
 				notes = append(notes, server+"/"+f.Name+": "+f.Error)
 			}
+			refresh = refresh || (entry.View != "session" && entry.View != "project" && entry.View != "web" && f.State == "failed")
+		}
+		if entry.View == "" || entry.View == "web" {
+			for _, route := range entry.Web {
+				refresh = refresh || route.State == "failed"
+			}
 		}
 	}
 	headers := append([]string{}, header[:]...)
@@ -362,6 +374,12 @@ func (listing projectListing) printResources(out io.Writer) error {
 	}
 	if warnings {
 		notes = append(notes, "部分项目有 warning，运行 tdev doctor 查看诊断详情。")
+	}
+	if refresh {
+		notes = append(notes, "运行 tdev daemon refresh 重试失败的转发和 Web 隧道。")
+	}
+	if skippedDaemon {
+		notes = append(notes, "已跳过本地 daemon 查询。TCP 和 Web 映射来自项目配置，监听状态未检查。")
 	}
 	if len(notes) > 0 {
 		_, err := fmt.Fprintln(out, "\n"+strings.Join(notes, "\n"))

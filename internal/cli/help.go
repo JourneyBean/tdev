@@ -15,7 +15,7 @@ func (a *app) commandHelp() {
 		switch c.Name() {
 		case "api":
 			c.GroupID = "protocol"
-		case "setup", "override", "doctor", "version", "install", "upgrade", "post-install", "path", "completion", "skill", "daemon", "ps", "connection", "help":
+		case "setup", "override", "doctor", "version", "install", "upgrade", "post-install", "path", "completion", "skill", "daemon", "ps", "traffic", "connection", "help":
 			c.GroupID = "client"
 		default:
 			c.GroupID = "workspace"

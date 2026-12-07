@@ -92,6 +92,7 @@ func (a *app) apiUpdate(local *cobra.Command) {
 		return a.installBinary(ctx, b, destination)
 	})
 	releaseFlags(install)
+	noDaemonFlag(install)
 	install.Flags().String("destination", "", "absolute or home-relative binary destination")
 	install.Flags().String("source-url", "", "verified source URL to remember for future upgrades")
 	rollback := a.command(g, "rollback", "Restore the previous identity-checked binary backup", cobra.NoArgs, func(ctx context.Context, c *cobra.Command, _ []string) (any, error) {
@@ -99,6 +100,7 @@ func (a *app) apiUpdate(local *cobra.Command) {
 		return a.rollbackBinary(ctx, d)
 	})
 	rollback.Flags().String("destination", "", "managed destination")
+	noDaemonFlag(rollback)
 	a.apiMountProbe(local)
 }
 func (a *app) updateCommands() {
@@ -143,7 +145,11 @@ func (a *app) updateCommands() {
 					if err != nil {
 						return err
 					}
-					b, err := a.call(c.Context(), t, nil, skillModeArgs([]string{"binary", "rollback", "--destination", t.Server.RemoteBinary}, mode)...)
+					args := []string{"binary", "rollback", "--destination", t.Server.RemoteBinary}
+					if !a.useDaemon {
+						args = append(args, "--no-daemon")
+					}
+					b, err := a.call(c.Context(), t, nil, skillModeArgs(args, mode)...)
 					return a.result(b, err)
 				}
 				result, err := a.installRemote(c.Context(), t, c)
@@ -196,6 +202,7 @@ func (a *app) updateCommands() {
 			return a.result(result, err)
 		}}
 		a.root.AddCommand(c)
+		noDaemonFlag(c)
 		releaseFlags(c)
 		c.Flags().String("destination", "", "install destination (defaults to ~/.local/bin/tdev; upgrade defaults to current managed binary)")
 		c.Flags().String("remote", "", "install/upgrade on a registered server")
@@ -207,6 +214,10 @@ func (a *app) updateCommands() {
 }
 
 func (a *app) upgradeNotice(remote string) {
+	if !a.useDaemon {
+		fmt.Fprintln(a.errOut, "独立升级将执行 tmux 迁移等安装后步骤，跳过 daemon 刷新。")
+		return
+	}
 	if remote != "" {
 		fmt.Fprintln(a.errOut, "升级期间端口映射可能短暂中断。远端目标程序执行 post-install hooks 并保留 tmux 会话；现有附着进程继续运行，后续请求和断线重连使用升级后的远端程序。")
 		fmt.Fprintf(a.errOut, "连接中断时，当前终端按重连策略恢复原会话；自动重连失败后可运行 tdev open %s/<项目名>。协议不兼容时请先升级本地客户端。\n", remote)
@@ -343,6 +354,9 @@ func (a *app) installRemote(ctx context.Context, t target, c *cobra.Command) (an
 	bootstrap := t
 	bootstrap.Server.RemoteBinary = remoteBinary
 	args := []string{"binary", "install", "--release-dir", stage, "--public-key", filepath.Join(stage, "release.pub"), "--version", b.Manifest.Version, "--destination", t.Server.RemoteBinary}
+	if !a.useDaemon {
+		args = append(args, "--no-daemon")
+	}
 	if b.SourceURL != "" {
 		args = append(args, "--source-url", b.SourceURL)
 	}

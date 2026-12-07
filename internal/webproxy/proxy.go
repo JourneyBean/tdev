@@ -21,6 +21,7 @@ import (
 	"tdev/internal/forward"
 	"tdev/internal/reconnect"
 	"tdev/internal/sshx"
+	"tdev/internal/traffic"
 )
 
 type State struct {
@@ -37,6 +38,7 @@ type State struct {
 }
 
 type route struct {
+	count                     *traffic.Counter
 	service                   config.HTTPService
 	certificate               *tls.Certificate
 	server, project, identity string
@@ -50,6 +52,7 @@ type route struct {
 	proxy                     *httputil.ReverseProxy
 	connections               map[*trackedConn]bool
 	done                      chan struct{}
+	startTunnel               func(config.Forward) *forward.Group
 }
 
 type Manager struct {
@@ -146,54 +149,64 @@ func (m *Manager) Start(ctx context.Context, server, project, identity string, p
 			go func() { _ = s.Serve(listener) }()
 		}
 	}
+	startTunnel := func(f config.Forward) *forward.Group {
+		if acquire != nil {
+			return forward.StartShared(ctx, opts, []config.Forward{f}, policy, acquire)
+		}
+		return forward.Start(ctx, alias, opts, []config.Forward{f}, policy)
+	}
 	for _, h := range services {
 		if m.routes[h.Hostname] != nil {
 			continue
 		}
-		r := &route{local: local, service: h, certificate: certificates[h.Hostname], server: server, project: project, identity: identity, state: "ready", address: net.JoinHostPort(h.TargetHost, strconv.Itoa(h.TargetPort)), connections: map[*trackedConn]bool{}, done: make(chan struct{})}
+		var count *traffic.Counter
 		if !local {
-			// Reserve an ephemeral address; OpenSSH confirms ownership before this route
-			// becomes ready. A competing bind is reported as a failed route.
-			l, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				r.state, r.failure = "failed", "allocate HTTP tunnel: "+err.Error()
-				close(r.done)
-			} else {
-				p := l.Addr().(*net.TCPAddr).Port
-				_ = l.Close()
-				r.address, r.state = net.JoinHostPort("127.0.0.1", strconv.Itoa(p)), "connecting"
-				f := config.Forward{ID: h.Name, Direction: "L", BindAddress: "127.0.0.1", ListenPort: p, TargetHost: h.TargetHost, TargetPort: h.TargetPort}
-				if acquire != nil {
-					r.group = forward.StartShared(ctx, opts, []config.Forward{f}, policy, acquire)
-				} else {
-					r.group = forward.Start(ctx, alias, opts, []config.Forward{f}, policy)
-				}
-				go r.events()
-			}
-		} else {
-			close(r.done)
+			count = traffic.New()
 		}
-		r.transport = &http.Transport{DialContext: r.dial, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
-		if h.Scheme() == "https" {
-			// Development upstreams may use independent self-signed certificates.
-			// Use the configured target for SNI even when dialing a local SSH tunnel.
-			r.transport.TLSClientConfig = &tls.Config{ServerName: h.TargetHost, InsecureSkipVerify: true}
-		}
-		r.proxy = &httputil.ReverseProxy{
-			Rewrite: func(p *httputil.ProxyRequest) {
-				p.Out.URL.Scheme, p.Out.URL.Host = h.Scheme(), r.address
-				p.Out.Host = p.In.Host
-				p.SetXForwarded()
-			},
-			Transport: r.transport, FlushInterval: -1,
-			ErrorLog: log.New(io.Discard, "", 0),
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-				http.Error(w, "HTTP service unavailable", http.StatusServiceUnavailable)
-			},
-		}
-		m.routes[h.Hostname] = r
+		m.routes[h.Hostname] = newRoute(server, project, identity, h, certificates[h.Hostname], local, startTunnel, count)
 	}
 	return nil
+}
+
+func newRoute(server, project, identity string, h config.HTTPService, cert *tls.Certificate, local bool, startTunnel func(config.Forward) *forward.Group, count *traffic.Counter) *route {
+	r := &route{count: count, local: local, service: h, certificate: cert, startTunnel: startTunnel, server: server, project: project, identity: identity, state: "ready", address: net.JoinHostPort(h.TargetHost, strconv.Itoa(h.TargetPort)), connections: map[*trackedConn]bool{}, done: make(chan struct{})}
+	if !local {
+		// Reserve an ephemeral address; OpenSSH confirms ownership before this route
+		// becomes ready. A competing bind is reported as a failed route.
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			r.state, r.failure = "failed", "allocate HTTP tunnel: "+err.Error()
+			close(r.done)
+		} else {
+			p := l.Addr().(*net.TCPAddr).Port
+			_ = l.Close()
+			r.address, r.state = net.JoinHostPort("127.0.0.1", strconv.Itoa(p)), "connecting"
+			f := config.Forward{ID: h.Name, Direction: "L", BindAddress: "127.0.0.1", ListenPort: p, TargetHost: h.TargetHost, TargetPort: h.TargetPort}
+			r.group = startTunnel(f)
+			go r.events()
+		}
+	} else {
+		close(r.done)
+	}
+	r.transport = &http.Transport{DialContext: r.dial, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
+	if h.Scheme() == "https" {
+		// Development upstreams may use independent self-signed certificates.
+		// Use the configured target for SNI even when dialing a local SSH tunnel.
+		r.transport.TLSClientConfig = &tls.Config{ServerName: h.TargetHost, InsecureSkipVerify: true}
+	}
+	r.proxy = &httputil.ReverseProxy{
+		Rewrite: func(p *httputil.ProxyRequest) {
+			p.Out.URL.Scheme, p.Out.URL.Host = h.Scheme(), r.address
+			p.Out.Host = p.In.Host
+			p.SetXForwarded()
+		},
+		Transport: r.transport, FlushInterval: -1,
+		ErrorLog: log.New(io.Discard, "", 0),
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "HTTP service unavailable", http.StatusServiceUnavailable)
+		},
+	}
+	return r
 }
 
 func (r *route) events() {
@@ -268,21 +281,7 @@ func (m *Manager) Stop(server, project string) {
 			continue
 		}
 		delete(m.routes, host)
-		r.mu.Lock()
-		r.closed, r.state = true, "stopped"
-		connections := make([]*trackedConn, 0, len(r.connections))
-		for c := range r.connections {
-			connections = append(connections, c)
-		}
-		r.mu.Unlock()
-		for _, c := range connections {
-			_ = c.Close()
-		}
-		r.transport.CloseIdleConnections()
-		if r.group != nil {
-			r.group.Close()
-			<-r.done
-		}
+		r.close()
 	}
 	if len(m.routes) == 0 && m.server != nil {
 		_ = m.server.Close()
@@ -292,12 +291,77 @@ func (m *Manager) Stop(server, project string) {
 	}
 }
 
+// Refresh starts a new tunnel for each failed route. Other routes keep their
+// registrations, listeners, connections and retry budgets.
+func (m *Manager) Refresh() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for host, r := range m.routes {
+		r.mu.Lock()
+		failed := r.state == "failed"
+		r.mu.Unlock()
+		if failed {
+			r.close()
+			m.routes[host] = newRoute(r.server, r.project, r.identity, r.service, r.certificate, r.local, r.startTunnel, r.count)
+			count++
+		}
+	}
+	return count
+}
+
+func (r *route) close() {
+	r.mu.Lock()
+	r.closed, r.state = true, "stopped"
+	connections := make([]*trackedConn, 0, len(r.connections))
+	for c := range r.connections {
+		connections = append(connections, c)
+	}
+	r.mu.Unlock()
+	for _, c := range connections {
+		_ = c.Close()
+	}
+	r.transport.CloseIdleConnections()
+	if r.group != nil {
+		r.group.Close()
+		<-r.done
+	}
+}
+
 type trackedConn struct {
 	net.Conn
 	route *route
 	once  sync.Once
 }
 
+func (c *trackedConn) Read(p []byte) (int, error) {
+	n, e := c.Conn.Read(p)
+	if c.route.count != nil {
+		c.route.count.Download.Add(uint64(n))
+	}
+	return n, e
+}
+func (c *trackedConn) Write(p []byte) (int, error) {
+	n, e := c.Conn.Write(p)
+	if c.route.count != nil {
+		c.route.count.Upload.Add(uint64(n))
+	}
+	return n, e
+}
+
+func (m *Manager) Traffic() []traffic.Sample {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var rows []traffic.Sample
+	for _, r := range m.routes {
+		if r.count != nil {
+			r.mu.Lock()
+			rows = append(rows, r.count.Sample(r.server, r.project, "web/"+r.service.Name, r.state))
+			r.mu.Unlock()
+		}
+	}
+	return rows
+}
 func (c *trackedConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(func() { c.route.mu.Lock(); delete(c.route.connections, c); c.route.mu.Unlock() })

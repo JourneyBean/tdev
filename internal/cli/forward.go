@@ -27,7 +27,7 @@ type temporaryForward struct {
 func (a *app) forwardCommand() {
 	c := a.command(a.root, "forward [server]", "Start temporary TCP forwards on a server", cobra.MaximumNArgs(1), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		foreground, _ := c.Flags().GetBool("foreground")
-		if foreground {
+		if foreground || !a.useDaemon {
 			ctx = c.Context()
 		}
 		fs, err := readForwards(c)
@@ -71,6 +71,9 @@ func (a *app) forwardCommand() {
 			return nil, err
 		}
 		name := "forward-" + strings.ReplaceAll(config.NewID(), "-", "")
+		if !a.useDaemon {
+			return nil, a.runStandaloneForwards(ctx, t, name, fs, policy)
+		}
 		req := daemon.Request{Op: "forward", Name: name, Server: server, Alias: t.Server.SSHAlias, SSH: t.SSH, Local: t.Local, Forwards: fs, Policy: policy}
 		if foreground {
 			owner, release, err := a.daemonLease(ctx, nil)
@@ -147,8 +150,36 @@ func (a *app) forwardCommand() {
 	})
 	a.serviceListCommand(c, "forward")
 	c.Flags().Bool("foreground", false, "keep running until cancelled; release forwards on exit")
+	noDaemonFlag(c)
 	forwardFlags(c)
 	retryFlags(c)
+}
+
+func (a *app) runStandaloneForwards(ctx context.Context, t target, name string, fs []config.Forward, policy reconnect.Policy) error {
+	group := startProjectForwards(ctx, t, fs, policy)
+	defer group.Close()
+	ready := make(map[string]bool, len(fs))
+	announced := false
+	for event := range group.Events {
+		if ctx.Err() != nil {
+			break
+		}
+		switch event.State {
+		case "failed":
+			return protocol.Fail("CONNECTION_FAILED", 6, "forward %s: %s", event.Spec, event.Error)
+		case "unauthorized":
+			return protocol.Fail(sshx.AuthRequired, 6, "forward %s: %s", event.Spec, event.Error)
+		case "ready":
+			ready[event.ID] = true
+			if len(ready) == len(fs) && !announced && !a.json {
+				fmt.Fprintf(a.errOut, "%s/%s: ready (Ctrl-C to stop)\n", t.Name, name)
+				announced = true
+			}
+		default:
+			delete(ready, event.ID)
+		}
+	}
+	return ctx.Err()
 }
 
 // stopTemporaryForward queries only the current client's existing supervisor.

@@ -60,6 +60,7 @@ func (a *app) scratchCommand() {
 	})
 	c.Flags().String("name", "", "scratch name (default: unique generated name)")
 	c.Flags().String("dir", "", "directory on the target host (default: home)")
+	noDaemonFlag(c)
 	retryFlags(c)
 }
 

@@ -44,6 +44,28 @@ func TestTemporaryForwardRecoveryRetainsRegistrationOnFailure(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), req.Name) {
 		t.Fatalf("failed recovery discarded registration: %s %v", data, err)
 	}
+	healthyPort := freePort(t)
+	healthy, err := config.ParseForward("L", fmt.Sprintf("%d:%d", healthyPort, echo(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthyReq := req
+	healthyReq.Name, healthyReq.Forwards = "forward-healthy", []config.Forward{healthy}
+	if _, err = client.Call(context.Background(), healthyReq); err != nil {
+		t.Fatal(err)
+	}
+	if err = occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err := client.Call(context.Background(), Request{Op: "refresh"})
+	if err != nil || state.Refresh == nil || state.Refresh.Forwards != 1 || state.Refresh.Web != 0 {
+		t.Fatalf("refresh: %+v %v", state, err)
+	}
+	wait(t, func() bool { return roundtrip(port) && roundtrip(healthyPort) })
+	state, err = client.Call(context.Background(), Request{Op: "refresh"})
+	if err != nil || state.Refresh == nil || *state.Refresh != (RefreshResult{}) {
+		t.Fatalf("refresh of healthy forwards: %+v %v", state, err)
+	}
 	req.Op = "forward-stop"
 	if _, err = client.Call(context.Background(), req); err != nil {
 		t.Fatal(err)

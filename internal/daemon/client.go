@@ -18,6 +18,7 @@ import (
 	"tdev/internal/protocol"
 	"tdev/internal/reconnect"
 	"tdev/internal/sshx"
+	"tdev/internal/traffic"
 	"tdev/internal/webproxy"
 )
 
@@ -53,6 +54,7 @@ type MountState struct {
 }
 
 type State struct {
+	Traffic           []traffic.Sample `json:"traffic,omitempty"`
 	Mounts            []MountState     `json:"mounts,omitempty"`
 	WebSeparatePorts  bool             `json:"web_separate_ports,omitempty"`
 	WebTLSSupported   bool             `json:"web_tls_supported,omitempty"`
@@ -68,6 +70,7 @@ type State struct {
 	Result            json.RawMessage  `json:"result,omitempty"`
 	Warnings          []string         `json:"warnings,omitempty"`
 	Inspection        *Inspection      `json:"inspection,omitempty"`
+	Refresh           *RefreshResult   `json:"refresh,omitempty"`
 }
 
 type ForwardState struct {

@@ -20,6 +20,7 @@ import (
 	"tdev/internal/protocol"
 	"tdev/internal/reconnect"
 	"tdev/internal/sshx"
+	"tdev/internal/traffic"
 	"tdev/internal/transfer"
 	"tdev/internal/webproxy"
 )
@@ -34,14 +35,16 @@ type connection struct {
 }
 
 type managedForward struct {
-	resources map[string][]ResourceRef
-	request   Request
-	group     *forward.Group
-	state     ForwardState
-	ready     chan struct{}
-	finished  bool
-	owners    map[string]bool
-	durable   bool
+	count      *traffic.Counter
+	resources  map[string][]ResourceRef
+	request    Request
+	definition config.Forward
+	group      *forward.Group
+	state      ForwardState
+	ready      chan struct{}
+	finished   bool
+	owners     map[string]bool
+	durable    bool
 }
 
 type supervisor struct {
@@ -160,6 +163,10 @@ func (s *supervisor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch req.Op {
 		case "status":
 			state = s.status()
+		case "refresh":
+			state, err = s.refresh()
+		case "traffic":
+			state = State{Protocol: Protocol, Traffic: s.traffic()}
 		case "inspect":
 			inspection := s.inspect(r.Context())
 			state = State{Protocol: Protocol, PID: os.Getpid(), Inspection: &inspection}
@@ -487,28 +494,8 @@ func (s *supervisor) runForwards(ctx context.Context, req Request, rollback bool
 		}
 		e := s.forwards[key]
 		if e == nil || e.finished {
-			owners := map[string]bool{}
-			durable := false
-			resources := map[string][]ResourceRef{}
-			if e != nil {
-				owners = e.owners
-				durable = e.durable
-				resources = e.resources
-			}
-			var g *forward.Group
-			opts := req.SSH
-			opts.MasterDirectory = s.client.Dir
-			if req.Local {
-				g = forward.StartLocal(s.ctx, []config.Forward{f})
-			} else if req.SharedSSH {
-				g = forward.StartShared(s.ctx, opts, []config.Forward{f}, req.Policy, s.sharedTransport(req))
-			} else {
-				g = forward.Start(s.ctx, req.Alias, opts, []config.Forward{f}, req.Policy)
-			}
-			e = &managedForward{request: req, group: g, ready: make(chan struct{}), state: ForwardState{Name: req.Name, Server: req.Server, Spec: "-" + f.Direction + " " + f.Spec(), State: "connecting"}, owners: owners, durable: durable, resources: resources}
+			e = s.newForward(req, f, e)
 			s.forwards[key] = e
-			s.wg.Add(1)
-			go s.forwardEvents(e)
 		}
 		if e.resources == nil {
 			e.resources = map[string][]ResourceRef{}
@@ -557,6 +544,38 @@ func (s *supervisor) runForwards(ctx context.Context, req Request, rollback bool
 		}
 	}
 	return s.status(), nil
+}
+
+// newForward starts a single mapping. The caller holds s.mu.
+func (s *supervisor) newForward(req Request, f config.Forward, previous *managedForward) *managedForward {
+	opts := req.SSH
+	opts.MasterDirectory = s.client.Dir
+	var group *forward.Group
+	var count *traffic.Counter
+	if req.Local {
+		group = forward.StartLocal(s.ctx, []config.Forward{f})
+	} else {
+		count = traffic.New()
+		if previous != nil {
+			count = previous.count
+		}
+		var acquire forward.Acquire
+		if req.SharedSSH {
+			acquire = s.sharedTransport(req)
+		}
+		group = forward.StartMetered(s.ctx, req.Alias, opts, f, req.Policy, acquire, count)
+	}
+	e := &managedForward{count: count,
+		request: req, definition: f, group: group, ready: make(chan struct{}),
+		state:  ForwardState{Name: req.Name, Server: req.Server, Spec: "-" + f.Direction + " " + f.Spec(), State: "connecting"},
+		owners: map[string]bool{}, resources: map[string][]ResourceRef{},
+	}
+	if previous != nil {
+		e.owners, e.resources, e.durable = previous.owners, previous.resources, previous.durable
+	}
+	s.wg.Add(1)
+	go s.forwardEvents(e)
+	return e
 }
 
 // save is called with the supervisor mutex held. Only connection preferences
@@ -629,8 +648,14 @@ func (s *supervisor) forwardEvents(e *managedForward) {
 	defer e.group.Close()
 	var ready sync.Once
 	for event := range e.group.Events {
+		if event.State == "failed" {
+			// Each group owns one mapping. Release its listener before publishing
+			// a terminal failure that can be retried by refresh.
+			e.group.Close()
+		}
 		s.mu.Lock()
 		e.state.State, e.state.Error = event.State, event.Error
+		e.finished = event.State == "failed"
 		s.mu.Unlock()
 		if event.State != "connecting" {
 			ready.Do(func() { close(e.ready) })

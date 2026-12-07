@@ -184,6 +184,17 @@ func TestDaemonOpenLifetimesAndCompletionReuse(t *testing.T) {
 	if _, err = client.Call(context.Background(), daemon.Request{Op: "status"}); err == nil {
 		t.Fatal("completion restarted a deliberately stopped daemon")
 	}
+	// An independent open can attach and forward while managed commands stay stopped.
+	independent := terminalCLI(t, binary, root, s.Config, "open", "dev/demo", "--no-daemon")
+	independent.write(t, "printf 'INDEPENDENT_READY\\n'\r")
+	independent.waitText(t, "INDEPENDENT_READY\r\n")
+	check(true)
+	if _, err = client.Call(context.Background(), daemon.Request{Op: "status"}); err == nil {
+		t.Fatal("independent open started the daemon")
+	}
+	independent.write(t, "tmux detach-client\r")
+	independent.exit(t, 0)
+	check(false)
 	// Invalid feature selections fail before any services start.
 	r := executeBinary(t, binary, root, s.Config, "", 2, "open", "dev/demo", "--only", "unknown")
 	if r.Error == nil || r.Error.Code != "INVALID_CONFIG" {

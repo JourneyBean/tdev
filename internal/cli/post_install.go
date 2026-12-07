@@ -43,6 +43,9 @@ func (a *app) postInstallCommand(parent *cobra.Command) {
 				if adopt {
 					args = append(args, "--adopt-legacy-scratch")
 				}
+				if !a.useDaemon {
+					args = append(args, "--no-daemon")
+				}
 				mode, err := a.remoteSkills(ctx, t)
 				if err != nil {
 					return nil, err
@@ -67,6 +70,7 @@ func (a *app) postInstallCommand(parent *cobra.Command) {
 		return a.postInstall(ctx, adopt)
 	})
 	c.Flags().Bool("adopt-legacy-scratch", false, "claim legacy scratch sessions with no configuration owner")
+	noDaemonFlag(c)
 	if parent == a.root {
 		c.Flags().String("remote", "", "apply hooks on a registered server")
 	}
@@ -96,6 +100,10 @@ func (a *app) postInstall(ctx context.Context, adopt bool) (postInstallReport, e
 	}
 	failed := false
 	for _, hook := range hooks {
+		if hook.name == "daemon-refresh" && !a.useDaemon {
+			report.Hooks = append(report.Hooks, installHookResult{Name: hook.name, Status: "skipped"})
+			continue
+		}
 		hookCtx, cancel := context.WithTimeout(ctx, a.timeout)
 		data, err := hook.run(hookCtx)
 		cancel()
@@ -125,6 +133,9 @@ func (a *app) targetPostInstall(ctx context.Context, destination string) (json.R
 		return nil, err
 	}
 	args := []string{"--config-dir", a.store.Root, "--timeout", a.timeout.String(), "--json", "api", "binary", "post-install"}
+	if !a.useDaemon {
+		args = append(args, "--no-daemon")
+	}
 	cmd := sshx.Command(ctx, destination, skillModeArgs(args, mode)...)
 
 	var stdout, stderr bytes.Buffer
@@ -133,6 +144,9 @@ func (a *app) targetPostInstall(ctx context.Context, destination string) (json.R
 	execErr := cmd.Run()
 	data, err := decodeAPI(stdout.Bytes())
 	if err != nil {
+		if !a.useDaemon && protocol.Normalize(err).Code == "INVALID_ARGUMENT" {
+			return nil, protocol.Fail("PROTOCOL_INCOMPATIBLE", 8, "installed program rejected the independent post-install invocation: %v", err)
+		}
 		if execErr != nil && stdout.Len() == 0 {
 			return nil, execErr
 		}

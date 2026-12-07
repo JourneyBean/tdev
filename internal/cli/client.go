@@ -348,6 +348,7 @@ func (a *app) setupCommand() {
 	c.Flags().Bool("interactive", false, "use the connection wizard even when connection flags are provided")
 	releaseFlags(c)
 	setupConnectionFlags(c)
+	noDaemonFlag(c)
 }
 func terminalAvailable(in io.Reader) bool {
 	f, ok := in.(*os.File)

@@ -1,6 +1,6 @@
 ---
 name: tdev
-description: Operate or troubleshoot development workspaces managed by tdev over SSH and tmux.
+description: Use only when the user asks to use the tdev CLI or to operate or troubleshoot a clearly identified tdev-managed resource. Skip generic SSH, tmux, and remote development tasks, and work on the tdev source code itself.
 ---
 
 # tdev workspaces

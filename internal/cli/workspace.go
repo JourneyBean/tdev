@@ -12,6 +12,7 @@ import (
 	"tdev/internal/protocol"
 	"tdev/internal/reconnect"
 	"tdev/internal/tmux"
+	"tdev/internal/webproxy"
 )
 
 func (a *app) workspaceCommands() {
@@ -26,7 +27,7 @@ func (a *app) workspaceCommands() {
 			if len(args) > 0 {
 				arg = args[0]
 			}
-			if op == "stop" && arg != "" {
+			if a.useDaemon && op == "stop" && arg != "" {
 				if handled, result, err := a.stopTemporaryForward(ctx, arg); handled {
 					return result, err
 				}
@@ -91,6 +92,7 @@ func (a *app) workspaceCommands() {
 			}
 			return a.call(ctx, t, nil, argv...)
 		})
+		noDaemonFlag(c)
 		if op == "stop" {
 			c.Use = "stop [name]"
 			c.Short = "Stop a project, scratch session or temporary forward"
@@ -200,13 +202,25 @@ func (a *app) workspaceCommands() {
 			return a.attach(c.Context(), t, s, "", budget)
 		}
 		if selected.web {
-			routes, webErr := a.daemonWeb(c.Context(), t, p)
+			var routes []webproxy.State
+			var webErr error
+			if a.useDaemon {
+				routes, webErr = a.daemonWeb(c.Context(), t, p)
+			} else {
+				proxy, err := a.standaloneWeb(c.Context(), t, p)
+				webErr = err
+				if err == nil {
+					defer proxy.Stop("", "")
+					routes = proxy.States()
+				}
+			}
 			if webErr != nil {
-				return webErr
+				if a.useDaemon || c.Flags().Changed("only") {
+					return webErr
+				}
+				fmt.Fprintln(a.errOut, "Web unavailable:", webErr)
 			}
-			for _, route := range routes {
-				fmt.Fprintf(a.errOut, "Web: %s · %s (%s)\n", route.URL, route.HTTPSURL, route.State)
-			}
+			a.printOpenWeb(routes)
 		}
 		if s.Warning != "" {
 			fmt.Fprintf(a.errOut, "warning: %s\n", s.Warning)
@@ -242,8 +256,9 @@ func (a *app) workspaceCommands() {
 	}}
 	a.root.AddCommand(open)
 	retryFlags(open)
+	noDaemonFlag(open)
 	open.Flags().Bool("mount", false, "mount the project directory before attaching")
-	open.Flags().StringSlice("only", nil, "open selected features: shell,forward,sshfs,web (comma-separated; web persists after shell exit)")
+	open.Flags().StringSlice("only", nil, "open selected features: shell,forward,sshfs,web (comma-separated)")
 	_ = open.RegisterFlagCompletionFunc("only", completeOpenFeatures)
 	doctor := a.command(a.root, "doctor [project]", "Diagnose project warnings, versions and dependencies", cobra.MaximumNArgs(1), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		local := a.clientDoctor()
@@ -284,5 +299,5 @@ func (a *app) workspaceCommands() {
 		}
 		return nil, protocol.Fail("PROJECT_NOT_FOUND", 3, "project %q does not exist", t.Project)
 	})
-	_ = doctor
+	noDaemonFlag(doctor)
 }

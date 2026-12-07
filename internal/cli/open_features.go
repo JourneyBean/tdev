@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"tdev/internal/config"
 	"tdev/internal/daemon"
+	"tdev/internal/webproxy"
 )
 
 type openFeatures struct{ shell, forward, sshfs, web bool }
@@ -120,6 +122,9 @@ func (a *app) openServices(ctx context.Context, t target, f openFeatures) (any, 
 	if err != nil {
 		return nil, err
 	}
+	if !a.useDaemon {
+		return a.openStandaloneServices(ctx, t, p, f)
+	}
 	result := map[string]any{}
 	if f.web {
 		result["web"], err = a.daemonWeb(ctx, t, p)
@@ -138,6 +143,62 @@ func (a *app) openServices(ctx context.Context, t target, f openFeatures) (any, 
 		if err != nil {
 			return nil, err
 		}
+	}
+	return result, nil
+}
+
+func (a *app) standaloneWeb(ctx context.Context, t target, p config.Project) (*webproxy.Manager, error) {
+	proxy := webproxy.New()
+	if len(p.HTTP) == 0 {
+		return proxy, nil
+	}
+	services, err := effectiveHTTP(p.HTTP, t.HTTP.DomainSuffix)
+	if err != nil {
+		return nil, err
+	}
+	err = proxy.Start(ctx, t.Name, p.Name, p.ID, t.HTTP.Port, t.HTTP.httpsPort(), services, t.Local, t.Server.SSHAlias, t.SSH, t.Reconnect.HTTP, nil)
+	return proxy, err
+}
+
+func (a *app) printOpenWeb(routes []webproxy.State) {
+	if !a.json {
+		for _, route := range routes {
+			fmt.Fprintf(a.errOut, "Web: %s · %s (%s)\n", route.URL, route.HTTPSURL, route.State)
+		}
+	}
+}
+
+func (a *app) openStandaloneServices(ctx context.Context, t target, p config.Project, f openFeatures) (any, error) {
+	result := map[string]any{}
+	hasWeb := false
+	if f.web {
+		proxy, err := a.standaloneWeb(ctx, t, p)
+		if err != nil {
+			return nil, err
+		}
+		defer proxy.Stop("", "")
+		routes := proxy.States()
+		result["web"] = routes
+		hasWeb = len(routes) > 0
+		a.printOpenWeb(routes)
+	}
+	if f.sshfs {
+		mounted, err := a.mountProject(ctx, t, p, "")
+		if err != nil {
+			return nil, err
+		}
+		result["sshfs"] = mounted
+	}
+	if f.forward {
+		fs := automaticForwards(t, p.Forwards)
+		if len(fs) > 0 {
+			return nil, a.runStandaloneForwards(ctx, t, p.Name, fs, t.Reconnect.Forward)
+		}
+		result["forward"] = map[string]string{"status": "no-forwards"}
+	}
+	if hasWeb {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return result, nil
 }

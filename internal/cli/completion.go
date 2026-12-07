@@ -184,6 +184,11 @@ func (a *app) completeServers(prefix string, namespace bool) ([]string, cobra.Sh
 }
 
 func (a *app) completeProjects(c *cobra.Command, prefix string, api bool) ([]string, cobra.ShellCompDirective) {
+	if noDaemonRequested(c) {
+		worker := *a
+		worker.useDaemon = false
+		a = &worker
+	}
 	directive := cobra.ShellCompDirectiveNoFileComp
 	if api {
 		projects, _ := a.store.List()
@@ -236,7 +241,7 @@ func (a *app) completeProjects(c *cobra.Command, prefix string, api bool) ([]str
 		}(t)
 	}
 	seen := map[string]bool{}
-	if c.Name() == "stop" {
+	if a.useDaemon && c.Name() == "stop" {
 		if client, err := daemon.New(a.store.Root); err == nil {
 			if state, err := client.Call(ctx, daemon.Request{Op: "status"}); err == nil {
 				for _, f := range state.Forwards {
@@ -303,14 +308,16 @@ func (a *app) completeForwardIDs() func(*cobra.Command, []string, string) ([]str
 		if len(args) == 0 {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
+		worker := *a
+		worker.useDaemon = a.useDaemon && !noDaemonRequested(c)
 		ctx, cancel := context.WithTimeout(c.Context(), completionTimeout)
 		defer cancel()
-		t, err := a.resolve(ctx, args[0], false)
+		t, err := worker.resolve(ctx, args[0], false)
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 		t.Batch = true
-		data, err := a.call(ctx, t, nil, "project", "get", t.Project)
+		data, err := worker.call(ctx, t, nil, "project", "get", t.Project)
 		var project config.Project
 		if err == nil {
 			err = json.Unmarshal(data, &project)

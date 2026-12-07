@@ -41,6 +41,7 @@ type serverListing struct {
 	Projects       []discoveredProject   `json:"projects"`
 	Scratches      []tmux.Scratch        `json:"scratches"`
 	ScratchWarning string                `json:"scratch_warning,omitempty"`
+	DaemonStatus   string                `json:"daemon_status,omitempty"`
 }
 type projectListing map[string]serverListing
 
@@ -57,6 +58,7 @@ func (a *app) sessionListCommand(parent *cobra.Command, name string) {
 }
 
 func listingFlags(c *cobra.Command, overview bool) {
+	noDaemonFlag(c)
 	c.Flags().Bool("wide", false, "show connection IDs and PIDs for each resource")
 	c.Flags().Bool("include-inactive", false, "include configured resources that are stopped")
 	allUsage := "query every configured server (the default)"
@@ -112,6 +114,9 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 	if kind != "" && kind != "project" && kind != "scratch" && kind != "forward" {
 		return nil, config.Invalid("--type must be project, scratch or forward")
 	}
+	if !a.useDaemon && kind == "forward" {
+		return nil, config.Invalid("temporary forward inventory requires the daemon; use tdev forward ls --no-daemon for project definitions")
+	}
 	p, err := a.prefs()
 	if err != nil {
 		return nil, err
@@ -132,14 +137,13 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 		names = []string{selected}
 	}
 	results := projectListing{}
-	// Temporary forwards belong to this client, independent of remote project discovery.
-	client, err := daemon.New(a.store.Root)
-	if err != nil {
-		return nil, err
-	}
-	state, err := client.Call(ctx, daemon.Request{Op: "status"})
-	if err != nil && protocol.Normalize(err).Code != "DAEMON_UNAVAILABLE" {
-		return nil, err
+	var state daemon.State
+	var bindings []resourceConnection
+	if a.useDaemon {
+		state, bindings, err = a.listingDaemonState(ctx, wide)
+		if err != nil {
+			return nil, err
+		}
 	}
 	liveForwards := map[string][]daemon.ForwardState{}
 	for _, f := range state.Forwards {
@@ -154,13 +158,7 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 			liveForwards[server] = append(liveForwards[server], f)
 		}
 	}
-	bindings := []resourceConnection{}
-	if wide && err == nil {
-		snapshot, inspectErr := client.Call(ctx, daemon.Request{Op: "inspect"})
-		if inspectErr == nil && snapshot.Inspection != nil {
-			bindings = resourceConnections(*snapshot.Inspection)
-		}
-	}
+	definitionsOnly := !a.useDaemon && (view == "project" || view == "forward" || view == "web")
 	type response struct {
 		name      string
 		projects  []discoveredProject
@@ -174,6 +172,10 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 		t, _ := a.serverTarget(p, name, "")
 		t.Batch = true
 		entry := serverListing{Wide: wide, ActiveOnly: !includeInactive && view != "project", View: view, WebPort: p.HTTP.Port, webDomainSuffix: p.HTTP.DomainSuffix, Web: []webproxy.State{}, Forwards: append([]daemon.ForwardState{}, liveForwards[name]...), Location: "remote", State: "syncing", Projects: []discoveredProject{}, Scratches: []tmux.Scratch{}}
+		if !a.useDaemon {
+			entry.DaemonStatus = "skipped"
+			entry.ActiveOnly = entry.ActiveOnly && !definitionsOnly
+		}
 		for _, binding := range bindings {
 			if binding.Resource.Server == name {
 				entry.Connections = append(entry.Connections, binding)
@@ -245,7 +247,7 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 				return
 			}
 			allowMissingTmux := overview && t.Local
-			projects, err := a.discover(ctx, t, true)
+			projects, err := a.discover(ctx, t, !definitionsOnly)
 			if allowMissingTmux && err != nil && protocol.Normalize(err).Code == "DEPENDENCY_MISSING" {
 				projects, err = a.discover(ctx, t, false)
 			}
@@ -310,6 +312,27 @@ func (a *app) refreshProjects(ctx context.Context, c *cobra.Command, display boo
 		return results, &protocol.Error{Code: "PARTIAL_SUCCESS", Exit: 9, Message: "some servers could not be refreshed", Details: results}
 	}
 	return results, nil
+}
+
+func (a *app) listingDaemonState(ctx context.Context, wide bool) (daemon.State, []resourceConnection, error) {
+	client, err := daemon.New(a.store.Root)
+	if err != nil {
+		return daemon.State{}, nil, err
+	}
+	state, err := client.Call(ctx, daemon.Request{Op: "status"})
+	if err != nil {
+		if protocol.Normalize(err).Code == "DAEMON_UNAVAILABLE" {
+			return daemon.State{}, nil, nil
+		}
+		return daemon.State{}, nil, err
+	}
+	if wide {
+		snapshot, err := client.Call(ctx, daemon.Request{Op: "inspect"})
+		if err == nil && snapshot.Inspection != nil {
+			return state, resourceConnections(*snapshot.Inspection), nil
+		}
+	}
+	return state, nil, nil
 }
 func (listing projectListing) print(out io.Writer) error { return listing.printResources(out) }
 

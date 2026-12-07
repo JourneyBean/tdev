@@ -15,8 +15,7 @@ import (
 )
 
 func (a *app) mountCommands() {
-
-	a.command(a.root, "mount <project> [local_path]", "Mount the project root using SSHFS", cobra.RangeArgs(1, 2), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
+	mountCmd := a.command(a.root, "mount <project> [local_path]", "Mount the project root using SSHFS", cobra.RangeArgs(1, 2), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		t, err := a.resolve(ctx, args[0], false)
 		if err != nil {
 			return nil, err
@@ -31,7 +30,8 @@ func (a *app) mountCommands() {
 		}
 		return a.mountProject(ctx, t, p, path)
 	})
-	a.command(a.root, "unmount <project> [local_path]", "Unmount only an identity-matching managed mount, without force", cobra.RangeArgs(1, 2), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
+	noDaemonFlag(mountCmd)
+	unmount := a.command(a.root, "unmount <project> [local_path]", "Unmount only an identity-matching managed mount, without force", cobra.RangeArgs(1, 2), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		t, err := a.resolve(ctx, args[0], false)
 		if err != nil {
 			return nil, err
@@ -45,6 +45,7 @@ func (a *app) mountCommands() {
 		}
 		return mount.New(a.store).Unmount(ctx, t.Name, t.Project, path)
 	})
+	noDaemonFlag(unmount)
 }
 func (a *app) mountProject(ctx context.Context, t target, p config.Project, path string) (any, error) {
 	o := t.Server.Projects[p.Name]

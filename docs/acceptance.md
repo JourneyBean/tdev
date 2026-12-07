@@ -1,8 +1,35 @@
 # 开发验收记录
 
-最近验证：2026-11-20。源码基础版本：0.10.0。
+最近验证：2026-12-07。源码基础版本：0.11.0。
 
 本记录汇总第一版核心功能的自动化验证、环境实测和待验证项。
+
+## v0.11.0 发布候选验收（2026-12-07）
+
+Linux amd64、Go 1.27.3、OpenSSH 10.2 与 tmux 3.6 环境按 CI 参数执行
+`TDEV_REQUIRE_INTEGRATION=1 go test -race -count=1 -timeout 300s ./...`，全量通过。
+CLI 用时 281.661 秒，真实 tmux 测试用时 14.827 秒。独立模式、失败转发重试、
+文件完整性和双向速率的专项结果见本页。`make check`、`go mod verify` 及
+Linux/macOS 的 amd64、arm64 四平台交叉构建均通过。
+
+在隔离目录使用临时 Ed25519 密钥演练 `make release VERSION=0.11.0`，核对全部
+14 个附件、两份签名、manifest 与 SHA256SUMS 所列摘要，以及四个压缩包与对应
+独立二进制的逐字节一致性。安装脚本使用内置的演练公钥在临时目录完成 Linux
+amd64 离线安装，程序报告 0.11.0，`traffic --help` 包含 `--watch`。
+源码内置正式公钥与仓库公钥一致。正式签名、公开下载和在线安装由发布流水线验证。
+
+候选文件与文件名经过凭据、内部标识及私人路径扫描。两处路径命中均为既有的
+通用测试样例。四平台产物的构建信息与目标平台一致，未检出本机工作区或临时
+构建路径。macOS 和 Linux arm64 的覆盖为交叉构建与包内容检查。
+
+## AI skill 触发范围（2026-11-20）
+
+Skill 格式校验通过。用临时构建执行 `skill install --agent codex`，已安装副本与源码及
+SHA-256 标记一致。实际 agent 会话中的自动触发仍待验证。
+
+`TDEV_REQUIRE_INTEGRATION=1 go test -race -count=1 -timeout 420s ./...` 和 `make check`
+通过。隔离 OpenSSH、PTY 和 skill 安装集成包含在 CLI 套件中（249.876 秒）。真实 tmux
+测试用时 16.345 秒，使用私有 socket 和 `/dev/null` 配置，覆盖会话归属、分屏和服务退出。
 
 ## v0.10.0 发布验收（2026-11-20）
 
@@ -798,3 +825,47 @@ PTY 与 OpenSSH 交互测试覆盖 Linux。
 `gofmt -l cmd internal` 和 `git diff --check` 通过。
 
 `TDEV_REQUIRE_INTEGRATION=1 go test -race ./...` 通过。
+
+## 独立连接与 daemon refresh
+
+Linux 上使用隔离 OpenSSH 和私有 tmux 3.6 socket 验证 daemon 停止后，
+`open --no-daemon` 仍可附着会话并建立项目 TCP 转发，detach 后释放监听。
+`forward --no-daemon` 通过真实 SSH 转发数据，Ctrl-C 退出后监听关闭，
+daemon 保持停止。独立 Web 模式通过本地 HTTP 上游验证数据转发，
+退出时释放 HTTP 和 HTTPS 监听。
+
+在 SSH 故障导致临时 TCP 转发和 Web 隧道进入 failed 后，验证 refresh 增加
+新的重试机会，恢复实际 TCP 和 HTTP 流量，保留 daemon PID 与转发组名。
+`ls` 对失败项显示刷新提示。另测本机 TCP 端口冲突解除后恢复，健康的转发
+继续提供服务。独立 SSHFS 及 macOS 原生行为未在本轮执行。
+
+`TDEV_REQUIRE_INTEGRATION=1 go test -race ./...` 通过，CLI 用时 253.270 秒，
+真实 tmux 包用时 21.238 秒。独立模式和刷新专项、`make check` 及 Linux/macOS
+四平台 `make cross` 通过。
+
+扩展独立模式后，真实 OpenSSH 验证远端 setup、项目创建与编辑、配置查询、
+映射列表及双向 SFTP。测试在开始前移除隔离实例的空运行目录，调用结束后
+目录仍不存在。映射视图在远端会话查询失败的夹具上仍可读取声明并显示
+`configured`。使用签名版本验证本机与远端升级、回滚及 post-install，
+钩子报告跳过 daemon 刷新，保留原 daemon PID、真实 tmux 会话及双向转发。
+专项竞态测试、`make check` 和 Linux/macOS 四平台 `make cross` 通过。
+`TDEV_REQUIRE_INTEGRATION=1 go test -race ./...` 全部通过，CLI 用时
+270.112 秒，真实 tmux 包用时 19.297 秒。
+macOS 原生执行与本轮 SSHFS 挂载未覆盖。
+
+### SSH 隧道速率与文件完整性
+
+Linux 隔离环境使用真实 OpenSSH、临时身份、私有 daemon 和回环端口。
+`TestTunnelFileTraffic` 通过共享 SSH 连接上的 Web、`-L`、`-R` 分别上传
+1 MiB 文件至测试服务，再下载并比对 SHA-256，三条路径全部一致。
+分开读取 PUT 和 GET 的计数，验证 `-R` 的上传与下载均按本机方向呈现。
+HTTP 请求头和响应头计入隧道流量。
+
+`TestTrafficWatchHalfClose` 运行真实 CLI 的 `--json traffic --watch`，
+先观察空闲速率，再发送 1,146,880 字节并半关闭写端。服务端收到 EOF 后
+回传全部数据。上传和下载分别在相应窗口显示正速率，累计字节数精确匹配。
+本轮覆盖真实 tmux 会话与手动窗口，macOS 仅交叉编译。吞吐上限及中继的
+CPU 开销未做基准测试。
+
+全量 `TDEV_REQUIRE_INTEGRATION=1 go test -race ./...`、`go vet ./...`、
+`gofmt -l cmd internal`、`git diff --check` 及四平台 `make cross` 通过。

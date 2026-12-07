@@ -33,6 +33,25 @@ func (a *app) daemonCommands() {
 			return client.Manage(ctx, op, exe, a.store.Root)
 		})
 	}
+	a.command(g, "refresh", "Schedule retries for failed TCP forwards and Web tunnels", cobra.NoArgs, func(ctx context.Context, _ *cobra.Command, _ []string) (any, error) {
+		ctx, cancel := context.WithTimeout(ctx, a.timeout)
+		defer cancel()
+		client, err := daemon.New(a.store.Root)
+		if err != nil {
+			return nil, err
+		}
+		state, err := client.Call(ctx, daemon.Request{Op: "refresh"})
+		if err != nil {
+			if protocol.Normalize(err).Code == "INVALID_CONFIG" {
+				return nil, protocol.Fail("PROTOCOL_INCOMPATIBLE", 8, "daemon refresh requires the current daemon; run tdev daemon restart")
+			}
+			return nil, err
+		}
+		if state.Refresh == nil {
+			return nil, protocol.Fail("PROTOCOL_INCOMPATIBLE", 8, "daemon did not report refresh results")
+		}
+		return state.Refresh, nil
+	})
 	g.AddCommand(&cobra.Command{Use: "serve", Hidden: true, Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
 		client, err := daemon.New(a.store.Root)
 		if err != nil {

@@ -67,7 +67,8 @@ func (a *app) projectCommands() {
 	create.Flags().String("directory", "", "existing project directory")
 	create.Flags().String("server", "", "project server (default local)")
 	a.root.AddCommand(create)
-	a.command(a.root, "show <project>", "Show the project definition, client overrides and effective configuration", cobra.ExactArgs(1), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
+	noDaemonFlag(create)
+	show := a.command(a.root, "show <project>", "Show the project definition, client overrides and effective configuration", cobra.ExactArgs(1), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		t, err := a.resolve(ctx, args[0], false)
 		if err != nil {
 			return nil, err
@@ -82,6 +83,7 @@ func (a *app) projectCommands() {
 		}
 		return map[string]any{"target": t.Name + "/" + t.Project, "definition": p, "overrides": t.Server.Projects[p.Name], "effective": effective}, err
 	})
+	noDaemonFlag(show)
 	edit := a.command(a.root, "edit <project>", "Edit a project using the creation wizard or explicit input", cobra.ExactArgs(1), func(ctx context.Context, c *cobra.Command, args []string) (any, error) {
 		t, err := a.resolve(ctx, args[0], false)
 		if err != nil {
@@ -161,6 +163,7 @@ func (a *app) projectCommands() {
 		}
 		return data, nil
 	})
+	noDaemonFlag(edit)
 	edit.Flags().String("directory", "", "existing project directory")
 	edit.Flags().Bool("stdin", false, "read a complete project definition")
 	revision(edit)

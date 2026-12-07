@@ -102,7 +102,29 @@ func TestWebSSHRecoveryAndLifecycle(t *testing.T) {
 	if _, err = c.Call(ctx, Request{Op: "web-stop", Server: "dev", Name: "demo"}); err != nil {
 		t.Fatal(err)
 	}
-	state, err := c.Call(ctx, Request{Op: "status"})
+	req.Policy.Attempts = 0
+	ssh.Offline(true)
+	if _, err = c.Call(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, func() bool {
+		state, err := c.Call(ctx, Request{Op: "status"})
+		return err == nil && len(state.Web) == 1 && state.Web[0].State == "failed"
+	})
+	ssh.Offline(false)
+	state, err := c.Call(ctx, Request{Op: "refresh"})
+	if err != nil || state.Refresh == nil || state.Refresh.Web != 1 || state.Refresh.Forwards != 0 {
+		t.Fatalf("refresh: %+v %v", state, err)
+	}
+	wait(t, func() bool { return probe("/") == 200 })
+	state, err = c.Call(ctx, Request{Op: "refresh"})
+	if err != nil || state.Refresh == nil || *state.Refresh != (RefreshResult{}) {
+		t.Fatalf("refresh of healthy Web route: %+v %v", state, err)
+	}
+	if _, err = c.Call(ctx, Request{Op: "web-stop", Server: "dev", Name: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	state, err = c.Call(ctx, Request{Op: "status"})
 	if err != nil || len(state.Web) != 0 {
 		t.Fatalf("stop: %+v %v", state, err)
 	}

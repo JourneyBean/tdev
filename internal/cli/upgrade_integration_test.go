@@ -414,6 +414,37 @@ func TestUpgradeWithActiveSSHAndForwards(t *testing.T) {
 			assertSession()
 		}
 	}
+	// Independent signed updates and post-install preserve the running daemon.
+	independentPID := daemonPID()
+	for _, args := range [][]string{
+		{"post-install", "--no-daemon"},
+		{"post-install", "--no-daemon", "--remote", "fixture"},
+		{"upgrade", "--no-daemon", "--release-dir", v2, "-y"},
+		{"upgrade", "--no-daemon", "--rollback"},
+		{"upgrade", "--no-daemon", "--remote", "fixture", "--release-dir", v2, "-y"},
+		{"upgrade", "--no-daemon", "--remote", "fixture", "--rollback"},
+	} {
+		response := executeBinary(t, local, root, s.Config, "", 0, args...)
+		b, _ := json.Marshal(response.Data)
+		var report struct {
+			postInstallReport
+			PostInstall postInstallReport `json:"post_install"`
+		}
+		if err := json.Unmarshal(b, &report); err != nil {
+			t.Fatal(err)
+		}
+		hooks := report.Hooks
+		if args[0] == "upgrade" {
+			hooks = report.PostInstall.Hooks
+		}
+		if len(hooks) != 3 || hooks[0].Status != "succeeded" || hooks[1].Name != "daemon-refresh" || hooks[1].Status != "skipped" || hooks[2].Status != "succeeded" {
+			t.Fatalf("%v: unexpected independent hooks: %s", args, b)
+		}
+		if daemonPID() != independentPID || !forwardWorks() || !roundtrip(backgroundPort) {
+			t.Fatalf("%v disturbed managed resources", args)
+		}
+		assertSession()
+	}
 	// A future incompatible remote must stop reconnecting with actionable local
 	// upgrade guidance, leaving the original session running and executing no attach.
 	remoteBytes, err := os.ReadFile(remote)

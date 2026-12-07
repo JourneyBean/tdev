@@ -18,7 +18,7 @@ import (
 	"tdev/internal/tmux"
 )
 
-var Version = "0.10.0"
+var Version = "0.11.0"
 
 type app struct {
 	root         *cobra.Command
@@ -42,7 +42,8 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) int {
 func executeContext(parent context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	a := &app{store: config.Store{Root: config.DefaultRoot()}, in: in, out: out, errOut: errOut, useDaemon: true}
 	r := &cobra.Command{Use: "tdev", Short: "Project workspaces over SSH and tmux", Long: "tdev provides user commands for project workspaces over SSH and tmux.\nUse tdev api for the machine interface invoked by clients on the target host.", TraverseChildren: true, SilenceUsage: true, SilenceErrors: true}
-	r.PersistentPreRunE = func(*cobra.Command, []string) error {
+	r.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
+		a.useDaemon = !noDaemonRequested(c)
 		if !validSkillsMode(a.skillsMode) {
 			return config.Invalid("invalid skills mode")
 		}
@@ -72,6 +73,7 @@ func executeContext(parent context.Context, args []string, in io.Reader, out, er
 	a.client()
 	a.daemonCommands()
 	a.psCommand()
+	a.trafficCommand()
 	a.pathCommand()
 	a.completionCommands()
 	a.skillCommands()
@@ -172,10 +174,26 @@ func group(parent *cobra.Command, name, short string) *cobra.Command {
 	parent.AddCommand(c)
 	return c
 }
+
+func noDaemonFlag(c *cobra.Command) {
+	c.Flags().Bool("no-daemon", false, "run without the local daemon")
+}
+
+func noDaemonRequested(c *cobra.Command) bool {
+	for ; c != nil; c = c.Parent() {
+		if c.Flags().Changed("no-daemon") {
+			disabled, _ := c.Flags().GetBool("no-daemon")
+			return disabled
+		}
+	}
+	return false
+}
+
 func (a *app) api() {
 	l := group(a.root, "api", "Client/server machine interface on the target host")
 	l.Long = "Machine interface invoked by tdev clients over SSH or on this host.\nOperations use explicit arguments and structured stdin, without confirmation prompts.\nUse --json for protocol responses. These commands operate on this host.\nThe session attach transport requires a terminal and explicit attachment identity."
-	l.PersistentPreRunE = func(*cobra.Command, []string) error {
+	l.PersistentPreRunE = func(c *cobra.Command, _ []string) error {
+		a.useDaemon = !noDaemonRequested(c)
 		if !validSkillsMode(a.skillsMode) {
 			return config.Invalid("invalid skills mode")
 		}

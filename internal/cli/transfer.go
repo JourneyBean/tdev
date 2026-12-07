@@ -105,6 +105,7 @@ func (a *app) transferCommands() {
 			return a.result(result, err)
 		}}
 		a.root.AddCommand(c)
+		noDaemonFlag(c)
 	}
 }
 func (a *app) remoteAbort(t target, id string) {

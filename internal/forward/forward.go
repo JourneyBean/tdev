@@ -3,6 +3,7 @@ package forward
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"tdev/internal/protocol"
 	"tdev/internal/reconnect"
 	"tdev/internal/sshx"
+	"tdev/internal/traffic"
 )
 
 type Event struct {
@@ -41,17 +43,32 @@ type carrier struct {
 }
 
 func Start(ctx context.Context, alias string, opts sshx.Options, defs []config.Forward, policy reconnect.Policy) *Group {
-	return start(ctx, opts, defs, policy, func(ctx context.Context) (carrier, error) {
+	return start(ctx, opts, defs, policy, nil, directCarrier(alias, opts))
+}
+
+func directCarrier(alias string, opts sshx.Options) func(context.Context) (carrier, error) {
+	return func(ctx context.Context) (carrier, error) {
 		m, err := sshx.Start(ctx, alias, opts, true)
 		if err != nil {
 			return carrier{}, err
 		}
 		return carrier{master: m, changed: m.Closed(), close: m.Close, err: m.Err}, nil
-	})
+	}
 }
 
 func StartShared(ctx context.Context, opts sshx.Options, defs []config.Forward, policy reconnect.Policy, acquire Acquire) *Group {
-	return start(ctx, opts, defs, policy, func(ctx context.Context) (carrier, error) {
+	return start(ctx, opts, defs, policy, nil, sharedCarrier(acquire))
+}
+func StartMetered(ctx context.Context, alias string, opts sshx.Options, f config.Forward, policy reconnect.Policy, acquire Acquire, count *traffic.Counter) *Group {
+	connect := directCarrier(alias, opts)
+	if acquire != nil {
+		connect = sharedCarrier(acquire)
+	}
+	return start(ctx, opts, []config.Forward{f}, policy, count, connect)
+}
+
+func sharedCarrier(acquire Acquire) func(context.Context) (carrier, error) {
+	return func(ctx context.Context) (carrier, error) {
 		socket, changed, err := acquire(ctx)
 		return carrier{
 			master:  &sshx.Master{Socket: socket},
@@ -62,15 +79,15 @@ func StartShared(ctx context.Context, opts sshx.Options, defs []config.Forward, 
 				return protocol.Fail("CONNECTION_FAILED", 6, "Connection closed: SSH master disconnected")
 			},
 		}, err
-	})
+	}
 }
 
-func start(ctx context.Context, opts sshx.Options, defs []config.Forward, policy reconnect.Policy, connect func(context.Context) (carrier, error)) *Group {
+func start(ctx context.Context, opts sshx.Options, defs []config.Forward, policy reconnect.Policy, count *traffic.Counter, connect func(context.Context) (carrier, error)) *Group {
 	ctx, cancel := context.WithCancel(ctx)
 	g := &Group{cancel: cancel, Events: make(chan Event, len(defs)*4+1), failed: map[string]string{}, sockets: map[string]string{}}
 	for _, f := range defs {
 		g.wg.Add(1)
-		go func() { defer g.wg.Done(); g.run(ctx, opts, f, policy, connect) }()
+		go func() { defer g.wg.Done(); g.run(ctx, opts, f, policy, count, connect) }()
 	}
 	go func() { g.wg.Wait(); close(g.Events) }()
 	return g
@@ -92,7 +109,7 @@ func (g *Group) emit(ctx context.Context, f config.Forward, state string, err er
 	case <-ctx.Done():
 	}
 }
-func (g *Group) run(ctx context.Context, opts sshx.Options, f config.Forward, policy reconnect.Policy, connect func(context.Context) (carrier, error)) {
+func (g *Group) run(ctx context.Context, opts sshx.Options, f config.Forward, policy reconnect.Policy, count *traffic.Counter, connect func(context.Context) (carrier, error)) {
 	budget := reconnect.Budget{Policy: policy}
 	established := false
 	for {
@@ -120,9 +137,19 @@ func (g *Group) run(ctx context.Context, opts sshx.Options, f config.Forward, po
 			g.mu.Lock()
 			g.sockets[f.ID] = m.Socket
 			g.mu.Unlock()
-			request, cancel := context.WithTimeout(ctx, opts.ConnectTimeout)
-			err = m.Control(request, "forward", "-"+f.Direction, f.Spec())
-			cancel()
+			spec := f.Spec()
+			var relay *relay
+			if count != nil {
+				relay, err = newRelay(ctx, filepath.Dir(m.Socket), f, count)
+				if err == nil {
+					spec = relay.spec
+				}
+			}
+			if err == nil {
+				request, cancel := context.WithTimeout(ctx, opts.ConnectTimeout)
+				err = m.Control(request, "forward", "-"+f.Direction, spec)
+				cancel()
+			}
 			// The master can disappear after acquisition and before the listener
 			// request. Preserve real bind errors while retrying a lost transport.
 			if err != nil && connection.shared && ctx.Err() == nil {
@@ -143,16 +170,14 @@ func (g *Group) run(ctx context.Context, opts sshx.Options, f config.Forward, po
 				select {
 				case <-ctx.Done():
 					cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-					_ = m.Control(cancelCtx, "cancel", "-"+f.Direction, f.Spec())
+					_ = m.Control(cancelCtx, "cancel", "-"+f.Direction, spec)
 					cancel()
-					connection.close()
-					g.mu.Lock()
-					delete(g.sockets, f.ID)
-					g.mu.Unlock()
-					return
 				case <-connection.changed:
 					err = connection.err()
 				}
+			}
+			if relay != nil {
+				relay.close()
 			}
 			connection.close()
 			g.mu.Lock()

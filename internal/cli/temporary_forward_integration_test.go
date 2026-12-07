@@ -151,6 +151,38 @@ func TestTemporaryServerForwards(t *testing.T) {
 			}
 		})
 	}
+	t.Run("refresh", func(t *testing.T) {
+		port := freePort()
+		argv := []string{"--config-dir", root, "--ssh-config", s.Config}
+		executeBinary(t, binary, root, s.Config, "", 0, "forward", "dev", "--reconnect-attempts", "0", "-L", fmt.Sprintf("%d:%d", port, target))
+		defer s.Offline(false)
+		s.Offline(true)
+		wait(func() bool {
+			state, err := client.Call(context.Background(), daemon.Request{Op: "status"})
+			return err == nil && len(state.Forwards) == 1 && state.Forwards[0].State == "failed"
+		})
+		s.Offline(false)
+		out, err := exec.Command(binary, append(argv, "ls", "--type", "forward", "--server", "dev")...).CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("tdev daemon refresh")) {
+			t.Fatalf("refresh hint: %v %s", err, out)
+		}
+		before, err := client.Call(context.Background(), daemon.Request{Op: "status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := executeBinary(t, binary, root, s.Config, "", 0, "daemon", "refresh")
+		b, _ := json.Marshal(response.Data)
+		var refreshed daemon.RefreshResult
+		if err := json.Unmarshal(b, &refreshed); err != nil || refreshed.Forwards != 1 {
+			t.Fatalf("refresh result: %s %v", b, err)
+		}
+		wait(func() bool { return echo(port) })
+		after, err := client.Call(context.Background(), daemon.Request{Op: "status"})
+		if err != nil || after.PID != before.PID || len(after.Forwards) != 1 || after.Forwards[0].Name != before.Forwards[0].Name {
+			t.Fatalf("refresh changed daemon or registration: %+v %v", after, err)
+		}
+		executeBinary(t, binary, root, s.Config, "", 0, "stop", "dev/"+after.Forwards[0].Name, "-y")
+	})
 	for _, mode := range []struct {
 		server string
 		signal os.Signal
@@ -204,6 +236,23 @@ func TestTemporaryServerForwards(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no-daemon", func(t *testing.T) {
+		executeBinary(t, binary, root, s.Config, "", 0, "daemon", "stop")
+		port := freePort()
+		proc := terminalCLI(t, binary, root, s.Config, "forward", "dev", "--no-daemon", "-L", fmt.Sprintf("%d:%d", port, target))
+		proc.waitText(t, "ready (Ctrl-C to stop)")
+		if !echo(port) {
+			t.Fatal("independent forward did not carry traffic")
+		}
+		if _, err := client.Call(context.Background(), daemon.Request{Op: "status"}); err == nil {
+			t.Fatal("independent forward started the daemon")
+		}
+		if err := proc.cmd.Process.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+		proc.exit(t, 130)
+		wait(func() bool { return !echo(port) })
+	})
 	if _, err := os.Stat(root + "/projects"); !os.IsNotExist(err) {
 		t.Fatalf("temporary forwards created project configuration: %v", err)
 	}

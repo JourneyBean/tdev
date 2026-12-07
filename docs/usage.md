@@ -122,6 +122,7 @@ tdev override demo --reset               # 恢复远端默认值
 tdev forward dev -L 3000:localhost:8000          # 等监听就绪后返回，后台保留
 tdev forward dev -R 9000:localhost:3000
 tdev forward dev -L 8000 --foreground          # 前台运行，Ctrl-C 释放
+tdev forward dev -L 8000 --no-daemon           # 在当前进程独立运行
 tdev forward local -L 8080:localhost:8000       # 本机 TCP 转发
 tdev forward ls
 tdev stop dev/forward-NAME -y                  # 使用 forward ls 中的名称
@@ -139,6 +140,44 @@ tdev open dev/demo --only forward              # 后台运行项目预设
 
 默认 forward 等监听建立成功后返回，由 daemon 后台维持；`--foreground` 持有使用权直到命令退出，Ctrl-C 释放本次转发。启动批次中任何规则失败时清理整组。`daemon restart` 恢复后台转发，`daemon stop` 清除恢复登记。临时转发在当前客户端的 `forward ls` 和 `daemon status` 中可见。open 带 shell 时按使用权释放转发，只选 forward 时后台保留。
 ready 表示 SSH 监听已建立；应用健康由应用自身检查。
+
+`tdev open dev/demo --no-daemon` 使用独立的 SSH 连接。TCP 转发和 Web 代理随
+该次 open 退出而释放。只选 forward 或 Web 时，命令留在前台，可用 Ctrl-C 结束。
+`forward --no-daemon` 也在前台运行，其转发由当前进程管理。独立模式下显式创建
+的 SSHFS 挂载通过 `tdev unmount` 释放。若默认 open 的独立 Web 代理遇到端口占用，
+终端仍会打开并显示 Web 错误。
+
+`sh`、`scratch`、`save`、`stop`、`push`、`pull`、`mount`、`unmount`、
+`create`、`show`、`edit`、`override`、`setup`、`web setup` 和 `doctor` 也支持
+`--no-daemon`。远端操作使用独立 OpenSSH 连接。停止具名临时转发组时，使用
+`tdev stop dev/forward-NAME` 调用拥有该组的 daemon。
+
+`ls` 和 `session ls` 在独立模式下查询项目及 tmux。`project ls`、`forward ls`
+和 `web ls` 查询项目定义，配置规则显示为 `configured`。独立列表的 JSON 响应以
+`daemon_status: "skipped"` 标记未查询的运行状态；临时组清单 `ls --type forward`
+需要 daemon。daemon 管理、`web status`、`web stop`、`ps` 和 `connection ls`
+保留原有入口。
+
+`install`、`upgrade`（含回滚）和 `post-install` 的独立模式跳过目标机器的
+daemon 刷新钩子，继续执行 tmux 迁移和技能安装步骤。安装、回滚和远端
+`post-install` 使用的目标程序需要支持独立模式。旧版目标程序若在二进制
+替换后拒绝该选项，命令返回部分成功，保留安装结果和钩子错误。
+
+`tdev daemon refresh` 让当前 daemon 重新尝试失败的项目 TCP 转发、临时转发和
+Web 隧道。命令返回已发起的重试数量，实时结果可用 `tdev ls` 查看。健康的连接
+和 tmux 会话继续运行。列表发现失败的转发或 Web 隧道时会提示该命令。
+
+## 查看 SSH 隧道速率
+
+运行 `tdev traffic` 查看最近一秒的平均速率，或运行 `tdev traffic --watch`
+每秒刷新，按 Ctrl-C 退出。命令读取当前配置目录对应的本地 daemon。
+每行对应一条远端 Web 路由、项目 TCP 映射或具名临时 TCP 映射。
+上传与下载均以本机为准，包括反向转发 `-R`。新出现的映射在第二次采样后显示速率。
+
+`tdev --json traffic` 返回累计字节数及每秒字节数，配合 `--watch` 时每行一个协议响应。
+累计值从本次注册起算，daemon 重启或移除后重新注册会重新计数。
+统计覆盖 SSH 隧道内的字节，包括上层协议开销。终端、SCP、SSHFS、本机直连及
+前台独立运行的转发均在此视图的范围之外。
 
 ## 会话与转发列表
 
